@@ -51,7 +51,7 @@ This single command deploys:
 - ✅ pgbalancer for connection pooling and load balancing
 - ✅ pgBackRest for automated backups
 - ✅ pgSentinel for real-time monitoring
-- ✅ FauxDB for testing and validation
+- ✅ FauxDB for MongoDB compatibility layer
 - ✅ Control plane agents on all nodes
 
 See [QUICKSTART.md](QUICKSTART.md) for detailed instructions.
@@ -217,11 +217,11 @@ pgControlPlane seamlessly orchestrates all pgElephant components:
 - **Integration**: Auto-discovers all nodes, tracks metrics, generates alerts
 - **Dashboard**: Beautiful web UI with real-time updates
 
-### FauxDB - Testing Framework
-- **Purpose**: Automated testing and chaos engineering
-- **Features**: Load testing, failover simulation, replication lag tests
-- **Integration**: Validates cluster health, tests disaster recovery
-- **Scenarios**: Pre-production validation, continuous testing
+### FauxDB - MongoDB Compatibility Layer
+- **Purpose**: MongoDB API compatibility for PostgreSQL
+- **Features**: MongoDB wire protocol, JSON document storage, MongoDB query language
+- **Integration**: Transparently translates MongoDB requests to PostgreSQL
+- **Use Case**: Migrate MongoDB applications to PostgreSQL without code changes
 
 ### pg_stat_insights - Query Analytics Extension
 - **Purpose**: Deep query performance analysis
@@ -311,10 +311,10 @@ pgControlPlane seamlessly orchestrates all pgElephant components:
        │                                       │
        │                            ┌──────────▼──────────┐
        │                            │     FauxDB          │
-       │                            │  Testing Framework  │
-       └────────────────────────────┤  - Load Tests       │
-                                    │  - Failover Tests   │
-                                    │  - Chaos Testing    │
+       │                            │  MongoDB Compat     │
+       └────────────────────────────┤  - Wire Protocol    │
+                                    │  - JSON Documents   │
+                                    │  - Query Trans.     │
                                     └─────────────────────┘
 
 Legend:

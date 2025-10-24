@@ -21,7 +21,7 @@ A complete, production-ready PostgreSQL control plane that seamlessly integrates
 - ✅ **pgBackRest Integration** - Automated backup orchestration  
 - ✅ **pgraft Integration** - Raft consensus option
 - ✅ **pgSentinel Integration** - Monitoring dashboard deployment
-- ✅ **FauxDB Integration** - Testing framework integration
+- ✅ **FauxDB Integration** - MongoDB compatibility layer
 - ✅ **pg_stat_insights** - Query analytics on all nodes
 
 ### Observability
@@ -125,7 +125,7 @@ docker-compose -f deployments/complete-stack.yaml up -d
 - **pgBackRest** - Automated backups (S3/Azure/GCS)
 - **pgraft** - Raft consensus (optional)
 - **pgSentinel** - Monitoring (Port 3000)
-- **FauxDB** - Testing (Port 5000)
+- **FauxDB** - MongoDB compatibility (Port 27017)
 - **pg_stat_insights** - Query analytics
 
 ### Intelligent Failover

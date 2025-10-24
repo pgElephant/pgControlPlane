@@ -183,15 +183,21 @@ services:
       - pgelephant
     restart: unless-stopped
 
-  # FauxDB Testing Service
+  # FauxDB MongoDB Compatibility Layer
   fauxdb:
     image: pgelephant/fauxdb:latest
     container_name: fauxdb
     ports:
-      - "5000:5000"
+      - "27017:27017"  # MongoDB wire protocol
+      - "8082:8080"     # Admin/stats API
     environment:
-      TARGET_DATABASE: postgresql://postgres:postgres@pgbalancer:5432/production
-      TEST_SCENARIOS: load_test,failover_test,replication_lag_test
+      POSTGRES_BACKEND: postgresql://postgres:postgres@pgbalancer:5432/production
+      MONGODB_API_VERSION: "6.0"
+      ENABLE_WIRE_PROTOCOL: "true"
+      ENABLE_BSON_PARSER: "true"
+      ENABLE_AGGREGATION_PIPELINE: "true"
+      STORAGE_ENGINE: jsonb
+      LOG_LEVEL: info
     networks:
       - pgelephant
     depends_on:

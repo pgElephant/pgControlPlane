@@ -417,21 +417,35 @@ services:
 	return sentinelURL, nil
 }
 
-// setupFauxDB configures FauxDB for testing
+// setupFauxDB configures FauxDB MongoDB compatibility layer
 func (o *Orchestrator) setupFauxDB(ctx context.Context, req *ClusterRequest, deployment *ClusterDeployment) (string, error) {
-	log.Info().Msg("configuring fauxdb")
+	log.Info().Msg("configuring fauxdb mongodb compatibility layer")
 
-	fauxdbEndpoint := fmt.Sprintf("http://fauxdb.%s.local:5000", req.Name)
+	fauxdbEndpoint := fmt.Sprintf("mongodb://fauxdb.%s.local:27017", req.Name)
 
 	// Generate FauxDB configuration
 	fauxdbConfig := fmt.Sprintf(`
-# FauxDB configuration for %s
-target_database: %s
-test_scenarios:
-  - load_test
-  - failover_test
-  - backup_restore_test
-  - replication_lag_test
+# FauxDB MongoDB Compatibility Layer for %s
+# Translates MongoDB wire protocol to PostgreSQL
+
+postgres_backend: %s
+listen_port: 27017
+mongodb_api_version: "6.0"
+
+# MongoDB compatibility features
+enable_wire_protocol: true
+enable_bson_parser: true
+enable_aggregation_pipeline: true
+enable_change_streams: true
+
+# Storage configuration
+storage_engine: jsonb
+collection_storage: jsonb
+index_support: true
+
+# Logging
+log_level: info
+log_queries: true
 `, req.Name, deployment.ConnectionString)
 
 	log.Debug().Str("config", fauxdbConfig).Msg("fauxdb config generated")

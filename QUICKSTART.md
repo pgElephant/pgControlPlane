@@ -52,6 +52,7 @@ psql postgresql://postgres:postgres@localhost:5435/production
 - pgSentinel Dashboard: http://localhost:3000
 - Grafana: http://localhost:3001 (admin/admin)
 - Prometheus: http://localhost:9091
+- FauxDB (MongoDB compat): mongodb://localhost:27017
 
 ### Option 2: Kubernetes (Production)
 
@@ -214,17 +215,18 @@ Open http://localhost:3000 to access:
 - Historical trends
 
 ### FauxDB
-**Automated Testing**
+**MongoDB Compatibility Layer**
 
 ```bash
-# Run test scenarios
-curl http://localhost:5000/api/tests/run
+# Connect with MongoDB client
+mongo mongodb://localhost:27017/production
 
-# View test results
-curl http://localhost:5000/api/tests/results
+# Use MongoDB commands with PostgreSQL backend
+db.users.insertOne({name: "John", email: "john@example.com"})
+db.users.find({name: "John"})
 
-# Chaos testing
-curl -X POST http://localhost:5000/api/chaos/kill-primary
+# Check FauxDB statistics
+curl http://localhost:8082/api/stats
 ```
 
 ### pgraft (Optional)
