@@ -1,0 +1,135 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: pgclusters.controlplane.pgelephant.com
+spec:
+  group: controlplane.pgelephant.com
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              properties:
+                name:
+                  type: string
+                  description: Name of the PostgreSQL cluster
+                region:
+                  type: string
+                  description: Region where the cluster is deployed
+                postgresVersion:
+                  type: string
+                  description: PostgreSQL version
+                  default: "16.1"
+                replicationMode:
+                  type: string
+                  description: Replication mode (sync or async)
+                  enum:
+                    - sync
+                    - async
+                  default: async
+                autoFailover:
+                  type: boolean
+                  description: Enable automatic failover
+                  default: true
+                autoHealing:
+                  type: boolean
+                  description: Enable automatic healing
+                  default: true
+                backupEnabled:
+                  type: boolean
+                  description: Enable automated backups
+                  default: true
+                maintenanceWindow:
+                  type: string
+                  description: Maintenance window (cron format)
+                nodes:
+                  type: array
+                  description: Cluster nodes
+                  items:
+                    type: object
+                    properties:
+                      host:
+                        type: string
+                      port:
+                        type: integer
+                        default: 5432
+                      role:
+                        type: string
+                        enum:
+                          - primary
+                          - replica
+                      priority:
+                        type: integer
+                        default: 100
+                      dataDirectory:
+                        type: string
+                      configFile:
+                        type: string
+                    required:
+                      - host
+                      - role
+              required:
+                - name
+                - region
+                - postgresVersion
+            status:
+              type: object
+              properties:
+                status:
+                  type: string
+                  description: Overall cluster status
+                  enum:
+                    - healthy
+                    - degraded
+                    - down
+                    - unknown
+                healthScore:
+                  type: number
+                  description: Health score (0-100)
+                nodesTotal:
+                  type: integer
+                nodesUp:
+                  type: integer
+                nodesDown:
+                  type: integer
+                primaryNode:
+                  type: string
+                  description: Current primary node
+                maxReplicationLag:
+                  type: integer
+                  description: Maximum replication lag in milliseconds
+                lastFailover:
+                  type: string
+                  format: date-time
+                lastBackup:
+                  type: string
+                  format: date-time
+                conditions:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      type:
+                        type: string
+                      status:
+                        type: string
+                      lastTransitionTime:
+                        type: string
+                        format: date-time
+                      reason:
+                        type: string
+                      message:
+                        type: string
+  scope: Namespaced
+  names:
+    plural: pgclusters
+    singular: pgcluster
+    kind: PgCluster
+    shortNames:
+      - pgc
+

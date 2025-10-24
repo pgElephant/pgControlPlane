@@ -1,0 +1,330 @@
+# Complete pgElephant Stack Deployment
+# This configuration deploys all components together
+
+version: '3.8'
+
+services:
+  # Control Plane Database
+  pgcp-database:
+    image: postgres:16-alpine
+    container_name: pgcp-database
+    environment:
+      POSTGRES_DB: pgcontrolplane
+      POSTGRES_USER: pgcp
+      POSTGRES_PASSWORD: pgcp_secret
+    volumes:
+      - pgcp-data:/var/lib/postgresql/data
+    networks:
+      - pgelephant
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pgcp"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # pgControlPlane
+  controlplane:
+    build: ..
+    container_name: pgcontrolplane
+    ports:
+      - "8080:8080"
+      - "9090:9090"
+      - "2112:2112"
+    environment:
+      PGCP_DATABASE_URL: postgres://pgcp:pgcp_secret@pgcp-database:5432/pgcontrolplane?sslmode=disable
+      PGCP_LOG_LEVEL: info
+      PGCP_RECONCILE_INTERVAL: 30s
+      PGCP_AUTO_FAILOVER: "true"
+      PGCP_AUTO_HEALING: "true"
+    depends_on:
+      pgcp-database:
+        condition: service_healthy
+    networks:
+      - pgelephant
+    restart: unless-stopped
+
+  # PostgreSQL Cluster Node 1 (Primary)
+  postgres-node1:
+    image: postgres:16-alpine
+    container_name: postgres-node1
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: production
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - pg-node1-data:/var/lib/postgresql/data
+      - ./postgresql/node1:/etc/postgresql
+    networks:
+      - pgelephant
+    ports:
+      - "5432:5432"
+    command: >
+      postgres
+      -c shared_preload_libraries='pg_stat_statements,pg_stat_insights'
+      -c max_connections=200
+      -c shared_buffers=1GB
+      -c effective_cache_size=3GB
+      -c maintenance_work_mem=256MB
+      -c checkpoint_completion_target=0.9
+      -c wal_buffers=16MB
+      -c default_statistics_target=100
+      -c random_page_cost=1.1
+      -c effective_io_concurrency=200
+      -c work_mem=8MB
+      -c min_wal_size=1GB
+      -c max_wal_size=4GB
+
+  # PostgreSQL Cluster Node 2 (Replica)
+  postgres-node2:
+    image: postgres:16-alpine
+    container_name: postgres-node2
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: production
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - pg-node2-data:/var/lib/postgresql/data
+      - ./postgresql/node2:/etc/postgresql
+    networks:
+      - pgelephant
+    ports:
+      - "5433:5432"
+    depends_on:
+      - postgres-node1
+
+  # PostgreSQL Cluster Node 3 (Replica)
+  postgres-node3:
+    image: postgres:16-alpine
+    container_name: postgres-node3
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: production
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - pg-node3-data:/var/lib/postgresql/data
+      - ./postgresql/node3:/etc/postgresql
+    networks:
+      - pgelephant
+    ports:
+      - "5434:5432"
+    depends_on:
+      - postgres-node1
+
+  # pgBalancer
+  pgbalancer:
+    image: pgelephant/pgbalancer:latest
+    container_name: pgbalancer
+    ports:
+      - "5435:5432"
+      - "9999:9999"  # PCP port
+      - "8081:8080"  # REST API
+    environment:
+      PGBALANCER_BACKEND_HOSTNAME0: postgres-node1
+      PGBALANCER_BACKEND_PORT0: 5432
+      PGBALANCER_BACKEND_WEIGHT0: 1
+      PGBALANCER_BACKEND_HOSTNAME1: postgres-node2
+      PGBALANCER_BACKEND_PORT1: 5432
+      PGBALANCER_BACKEND_WEIGHT1: 1
+      PGBALANCER_BACKEND_HOSTNAME2: postgres-node3
+      PGBALANCER_BACKEND_PORT2: 5432
+      PGBALANCER_BACKEND_WEIGHT2: 1
+      PGBALANCER_LOAD_BALANCE_MODE: round-robin
+      PGBALANCER_MAX_POOL: 100
+      PGBALANCER_REST_API_ENABLED: "true"
+      PGBALANCER_MQTT_ENABLED: "true"
+      PGBALANCER_MQTT_BROKER: mqtt://mqtt:1883
+    volumes:
+      - ./pgbalancer/pgbalancer.conf:/etc/pgbalancer/pgbalancer.conf
+    networks:
+      - pgelephant
+    depends_on:
+      - postgres-node1
+      - postgres-node2
+      - postgres-node3
+    restart: unless-stopped
+
+  # pgSentinel
+  pgsentinel:
+    image: pgelephant/pgsentinel:latest
+    container_name: pgsentinel
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URLS: >
+        postgresql://postgres:postgres@postgres-node1:5432/production,
+        postgresql://postgres:postgres@postgres-node2:5432/production,
+        postgresql://postgres:postgres@postgres-node3:5432/production
+      REDIS_URL: redis://redis:6379
+      PROMETHEUS_URL: http://prometheus:9090
+      CLUSTER_NAME: production
+    networks:
+      - pgelephant
+    depends_on:
+      - postgres-node1
+      - redis
+      - prometheus
+    restart: unless-stopped
+
+  # pgBackRest Repository
+  pgbackrest:
+    image: pgbackrest/pgbackrest:latest
+    container_name: pgbackrest
+    environment:
+      PGBACKREST_REPO1_PATH: /var/lib/pgbackrest
+      PGBACKREST_REPO1_RETENTION_FULL: 7
+      PGBACKREST_LOG_LEVEL_CONSOLE: info
+    volumes:
+      - pgbackrest-repo:/var/lib/pgbackrest
+      - ./pgbackrest/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf
+    networks:
+      - pgelephant
+    restart: unless-stopped
+
+  # FauxDB Testing Service
+  fauxdb:
+    image: pgelephant/fauxdb:latest
+    container_name: fauxdb
+    ports:
+      - "5000:5000"
+    environment:
+      TARGET_DATABASE: postgresql://postgres:postgres@pgbalancer:5432/production
+      TEST_SCENARIOS: load_test,failover_test,replication_lag_test
+    networks:
+      - pgelephant
+    depends_on:
+      - pgbalancer
+    restart: unless-stopped
+
+  # Redis (for pgSentinel)
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    ports:
+      - "6379:6379"
+    networks:
+      - pgelephant
+    restart: unless-stopped
+
+  # Prometheus (Metrics)
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9091:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus-data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.enable-lifecycle'
+    networks:
+      - pgelephant
+    restart: unless-stopped
+
+  # Grafana (Dashboards)
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "3001:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_INSTALL_PLUGINS: grafana-piechart-panel,grafana-clock-panel
+    volumes:
+      - ./grafana/dashboards:/etc/grafana/provisioning/dashboards
+      - ./grafana/datasources:/etc/grafana/provisioning/datasources
+      - grafana-data:/var/lib/grafana
+    networks:
+      - pgelephant
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+  # MQTT Broker (for pgbalancer clustering)
+  mqtt:
+    image: eclipse-mosquitto:latest
+    container_name: mqtt
+    ports:
+      - "1883:1883"
+      - "9001:9001"
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf
+      - mqtt-data:/mosquitto/data
+    networks:
+      - pgelephant
+    restart: unless-stopped
+
+  # Agents for each PostgreSQL node
+  agent-node1:
+    build:
+      context: ..
+      dockerfile: Dockerfile.agent
+    container_name: agent-node1
+    environment:
+      PGCP_AGENT_NODE_ID: node-1
+      PGCP_AGENT_CONTROLPLANE_URL: http://controlplane:8080
+      PGCP_AGENT_LISTEN_PORT: 8090
+      PGCP_AGENT_POSTGRES_DATA_DIR: /var/lib/postgresql/data
+      PGCP_AGENT_POSTGRES_BIN_DIR: /usr/local/bin
+    networks:
+      - pgelephant
+    depends_on:
+      - controlplane
+      - postgres-node1
+    restart: unless-stopped
+
+  agent-node2:
+    build:
+      context: ..
+      dockerfile: Dockerfile.agent
+    container_name: agent-node2
+    environment:
+      PGCP_AGENT_NODE_ID: node-2
+      PGCP_AGENT_CONTROLPLANE_URL: http://controlplane:8080
+      PGCP_AGENT_LISTEN_PORT: 8090
+      PGCP_AGENT_POSTGRES_DATA_DIR: /var/lib/postgresql/data
+      PGCP_AGENT_POSTGRES_BIN_DIR: /usr/local/bin
+    networks:
+      - pgelephant
+    depends_on:
+      - controlplane
+      - postgres-node2
+    restart: unless-stopped
+
+  agent-node3:
+    build:
+      context: ..
+      dockerfile: Dockerfile.agent
+    container_name: agent-node3
+    environment:
+      PGCP_AGENT_NODE_ID: node-3
+      PGCP_AGENT_CONTROLPLANE_URL: http://controlplane:8080
+      PGCP_AGENT_LISTEN_PORT: 8090
+      PGCP_AGENT_POSTGRES_DATA_DIR: /var/lib/postgresql/data
+      PGCP_AGENT_POSTGRES_BIN_DIR: /usr/local/bin
+    networks:
+      - pgelephant
+    depends_on:
+      - controlplane
+      - postgres-node3
+    restart: unless-stopped
+
+networks:
+  pgelephant:
+    driver: bridge
+
+volumes:
+  pgcp-data:
+  pg-node1-data:
+  pg-node2-data:
+  pg-node3-data:
+  pgbackrest-repo:
+  prometheus-data:
+  grafana-data:
+  mqtt-data:
+

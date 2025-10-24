@@ -1,0 +1,59 @@
+# pgControlPlane Configuration Example
+
+server:
+  http_port: 8080
+  grpc_port: 9090
+  ws_port: 8081
+  read_timeout: 30s
+  write_timeout: 30s
+
+database:
+  url: postgres://pgcp:secret@localhost:5432/pgcontrolplane
+  max_connections: 100
+  max_idle_connections: 10
+  connection_timeout: 10s
+  migrations_path: ./migrations
+
+security:
+  jwt:
+    secret: your-secret-key-change-this
+    expiry: 24h
+  tls:
+    enabled: false
+    cert_file: /etc/pgcp/tls/cert.pem
+    key_file: /etc/pgcp/tls/key.pem
+    ca_file: /etc/pgcp/tls/ca.pem
+  rbac:
+    enabled: false
+
+reconciler:
+  interval: 30s
+  promotion_timeout: 30s
+  safe_promote: true
+  max_concurrent_reconciles: 5
+  replication_lag_threshold_ms: 10000
+
+agents:
+  ttl: 5m
+  prune_interval: 1m
+  command_timeout: 2m
+  max_retries: 3
+
+observability:
+  logging:
+    level: info
+    format: json
+  metrics:
+    enabled: true
+    port: 2112
+  tracing:
+    enabled: false
+    endpoint: http://jaeger:14268/api/traces
+    sample_rate: 0.1
+
+features:
+  auto_failover: true
+  auto_healing: true
+  config_drift_detection: true
+  backup_orchestration: true
+

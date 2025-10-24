@@ -1,0 +1,37 @@
+apiVersion: controlplane.pgelephant.com/v1
+kind: PgCluster
+metadata:
+  name: production-cluster
+  namespace: default
+spec:
+  name: production
+  region: us-east-1
+  postgresVersion: "16.1"
+  replicationMode: async
+  autoFailover: true
+  autoHealing: true
+  backupEnabled: true
+  maintenanceWindow: "0 2 * * 0" # Sunday 2 AM
+  
+  nodes:
+    - host: 192.168.1.10
+      port: 5432
+      role: primary
+      priority: 100
+      dataDirectory: /var/lib/postgresql/data
+      configFile: /etc/postgresql/postgresql.conf
+    
+    - host: 192.168.1.11
+      port: 5432
+      role: replica
+      priority: 90
+      dataDirectory: /var/lib/postgresql/data
+      configFile: /etc/postgresql/postgresql.conf
+    
+    - host: 192.168.1.12
+      port: 5432
+      role: replica
+      priority: 80
+      dataDirectory: /var/lib/postgresql/data
+      configFile: /etc/postgresql/postgresql.conf
+

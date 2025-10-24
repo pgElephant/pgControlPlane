@@ -1,0 +1,75 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: pgcp-postgres
+    environment:
+      POSTGRES_DB: pgcontrolplane
+      POSTGRES_USER: pgcp
+      POSTGRES_PASSWORD: pgcp_secret
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pgcp"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  controlplane:
+    build: .
+    container_name: pgcp-server
+    ports:
+      - "8080:8080"
+      - "9090:9090"
+      - "2112:2112"
+    environment:
+      PGCP_DATABASE_URL: postgres://pgcp:pgcp_secret@postgres:5432/pgcontrolplane?sslmode=disable
+      PGCP_LOG_LEVEL: info
+      PGCP_LOG_FORMAT: json
+      PGCP_RECONCILE_INTERVAL: 30s
+      PGCP_SAFE_PROMOTE: "true"
+      PGCP_AUTO_FAILOVER: "true"
+      PGCP_AUTO_HEALING: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: pgcp-prometheus
+    ports:
+      - "9091:9090"
+    volumes:
+      - ./deployments/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus-data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: pgcp-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_INSTALL_PLUGINS: grafana-piechart-panel
+    volumes:
+      - ./deployments/grafana/dashboards:/etc/grafana/provisioning/dashboards
+      - ./deployments/grafana/datasources:/etc/grafana/provisioning/datasources
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  prometheus-data:
+  grafana-data:
+

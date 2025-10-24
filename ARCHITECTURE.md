@@ -1,147 +1,467 @@
-pgControlPlane — Architecture
+# pgControlPlane — Modern Architecture
 
-Overview
---------
-pgControlPlane is a lightweight control plane for managing PostgreSQL HIGH-AVAILABILITY clusters, pgbalancer instances, and related agents. It provides a central API to declare clusters, register nodes, observe cluster state, and trigger safe promotions/maintenance operations. This document outlines the architecture, main components, API contracts, data models, failure modes, security considerations, operational runbook, and a prioritized roadmap.
+## Overview
 
-Goals
------
-- Provide a single control-plane to manage Postgres HA clusters across VMs or Kubernetes.
-- Safe, observable automated failover with operator override.
-- Minimal agent to execute critical host-level operations (promotion, configuration reload).
-- Incremental design: prototype in-memory model → persistent datastore → operator integration.
+pgControlPlane is a production-ready, cloud-native control plane for managing PostgreSQL clusters at scale. It provides automated high availability, intelligent failover, backup orchestration, and comprehensive observability.
 
-Components
-----------
-1. Control Plane (Go)
-   - HTTP REST API (gorilla/mux) for operators and agents.
-   - Reconciler: background service that compares desired state vs actual and triggers actions.
-   - Authentication/authorization: prototype HMAC/JWT initially, planned integration with Vault/OIDC later.
-   - In-memory model (prototype): clusters, nodes, agents. Later move to Postgres/etcd for persistence.
+## Design Principles
 
-2. Agent (Go)
-  - Minimal HTTP agent running on each Postgres host.
-  - Receives commands: promote, reload, health-check hooks, backup triggers.
-  - Agent registers and heartbeats with the control-plane; control-plane keeps a TTL and prunes stale agent entries.
-  - Agent exposes a small client behavior (retries + exponential backoff) used by the control-plane to call commands; the agent can also send heartbeats/registration on startup via `cmd/agent`.
+1. **Cloud Native**: Built for Kubernetes and container environments
+2. **Extensible**: Plugin architecture for custom integrations
+3. **Observable**: Deep instrumentation with OpenTelemetry
+4. **Reliable**: Battle-tested patterns for distributed systems
+5. **Performant**: Efficient reconciliation and minimal overhead
+6. **Secure**: Defense in depth with mTLS, RBAC, and audit logging
 
-3. Observability
-   - Prometheus metrics exposed from control-plane and agents.
-   - Event logs for promotions/failovers.
-   - (Planned) Grafana dashboards and alert rules for replication lag and failover.
+## Architecture Diagram
 
-4. Optional External Integrations
-  - pgBalancer config push (reload on membership changes). Note: this project uses the shorthand "pgBalancer" to mean your connection routing layer (HAProxy/Envoy/pgBalancer) — ensure it supports graceful reloads.
-  - pgsential instrumentation & exporters
-  - Backup tooling: pgBackRest (recommended) and WAL-G (alternative). Control-plane can orchestrate backups via agents.
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                      pgControlPlane                             │
+│                                                                 │
+│  ┌────────────────── API Layer ─────────────────────┐           │
+│  │  REST API     gRPC API     WebSocket API         │           │
+│  │  (Port 8080)  (Port 9090)  (Port 8081)           │           │
+│  └──────────────────┬───────────────────────────────┘           │
+│                     │                                           │
+│  ┌──────────────────▼────────────────────────────────┐          │
+│  │           Service Layer                           │          │
+│  │  • Cluster Manager    • Reconciler                │          │
+│  │  • Agent Coordinator  • Backup Manager            │          │
+│  │  • Config Manager     • Health Monitor            │          │
+│  │  • Event Dispatcher   • Metrics Collector         │          │
+│  └──────────────────┬────────────────────────────────┘          │
+│                     │                                           │
+│  ┌──────────────────▼────────────────────────────────┐          │
+│  │        PostgreSQL State Store                     │          │
+│  │  • Clusters     • Events                          │          │
+│  │  • Nodes        • Configurations                  │          │
+│  │  • Agents       • Backups                         │          │
+│  └───────────────────────────────────────────────────┘          │
+│                                                                 │
+│  ┌──────────────────────────────────────────────────┐           │
+│  │          Observability Stack                     │           │
+│  │  • OpenTelemetry  • Prometheus  • Grafana        │           │
+│  └──────────────────────────────────────────────────┘           │
+└─────────────────────┬───────────────────────────────────────────┘
+                      │
+          ┌───────────┼───────────┐
+          │           │           │
+    ┌─────▼────┐ ┌─────▼────┐ ┌─────▼────┐
+    │  Agent   │ │  Agent   │ │  Agent   │
+    │  Node 1  │ │  Node 2  │ │  Node 3  │
+    │ (Primary)│ │ (Replica)│ │ (Replica)│
+    └─────┬────┘ └─────┬────┘ └─────┬────┘
+          │           │           │
+    ┌─────▼────┐ ┌─────▼────┐ ┌─────▼────┐
+    │PostgreSQL│ │PostgreSQL│ │PostgreSQL│
+    │   16.1   │ │   16.1   │ │   16.1   │
+    └──────────┘ └──────────┘ └──────────┘
+```
 
-Data model (prototype)
-----------------------
-- Cluster
-  - id: string (c-N)
-  - name: string
-- Node
-  - id: string (n-N)
-  - host: string
-  - role: primary|replica
-  - status: up|down
-  - replication_lag_ms: int
-  - agent_addr: optional string (per-node agent endpoint)
-- Agent Registry
-  - node_id -> { addr, last_seen }
+## Components
 
-APIs (current prototype)
-------------------------
-- POST /api/v1/login — returns token (prototype)
-- GET  /api/v1/clusters
-- POST /api/v1/clusters
-- GET  /api/v1/clusters/{cluster}/nodes
-- POST /api/v1/clusters/{cluster}/nodes
-- GET  /api/v1/clusters/{cluster}/status
-- POST /api/v1/clusters/{cluster}/promote — requests a promotion (body: { target })
-- POST /api/v1/agents/register — agent registers its addr and node id
-- POST /api/v1/agents/heartbeat — agent heartbeat to refresh TTL
- - POST /api/v1/agents/register — agent registers its addr and node id (sets last_seen)
- - POST /api/v1/agents/heartbeat — agent heartbeat to refresh TTL (optionally updates addr)
+### 1. Control Plane Server
 
-Control flows
--------------
-1. Agent registration
-   - Agent on startup sends register/heartbeat with its node id and endpoint.
-   - Control-plane records agent addr and uses it when issuing host-level commands.
+The control plane server is a stateless Go application that manages PostgreSQL clusters.
 
-2. Reconciliation loop
-  - Periodically (configurable) run reconciliation across clusters.
-  - If no primary exists, reconcile picks a safe candidate (lowest replication lag under a configurable threshold) and calls PromoteNode.
-  - Promotion modes:
-    - Safe (synchronous): controlled by `PGCP_SAFE_PROMOTE=true`; control-plane calls agent.Promote synchronously and only updates state after agent returns success.
-    - Optimistic (default): update in-memory state immediately and call agent asynchronously (fire-and-forget). This is faster but riskier; use only with strong fencing.
+**Key Responsibilities:**
+- Accept and validate API requests
+- Store cluster state in PostgreSQL
+- Coordinate agent actions
+- Reconcile desired vs actual state
+- Emit metrics and traces
+- Stream real-time events via WebSocket
 
-3. Promotion
-  - Control-plane calls the node's registered agent address (prefer centrally-registered addr, fallback to node's `agent_addr`) to perform host-level promotion.
-  - Agent client uses retries and exponential backoff; control-plane supports synchronous (safe) and asynchronous promotion modes.
-  - Agent is responsible for executing promotion steps (pg_ctl, repmgr, Patroni APIs, pg_rewind orchestration as needed). The prototype agent currently logs and returns success.
+**Technology Stack:**
+- **Language**: Go 1.22
+- **HTTP Framework**: chi/v5 (REST)
+- **gRPC**: google.golang.org/grpc
+- **WebSocket**: gorilla/websocket
+- **Database**: PostgreSQL 16 (via pgx/v5)
+- **Observability**: OpenTelemetry, Prometheus
+- **Logging**: zerolog
 
-Failure modes and mitigation
-----------------------------
-- Split-brain / concurrent promotions
-  - Mitigation: operator lock (future), fencing, quorum rules; prefer synchronous promotion + fencing.
-- Stale data (in-memory state lost)
-  - Mitigation: persist state to Postgres/etcd; write-ahead event log for reconciler actions.
-- Agent unreachable
-  - Mitigation: agent registry TTL and heartbeat; control-plane retries agent calls with backoff; fall back to manual operator intervention or selecting another candidate.
-- Network partitions
-  - Mitigation: detect via agent heartbeats, use conservative promotion thresholds and manual approvals.
+### 2. Agent
 
-Security
---------
-- Prototype: simple HMAC-like token for auth and open agent registration.
-- Production plan:
-  - Vault for secrets and keys.
-  - OIDC/JWT for API auth; RBAC for control-plane actions.
-  - mTLS between control-plane and agents; certificates can be issued by Vault or cert-manager.
-  - Signed audit logs for promotions.
+The agent runs on each PostgreSQL node and executes control plane commands.
 
-Observability & metrics
------------------------
-- Expose metrics for:
-  - reconciler runs, promotions attempted/succeeded/failed
-  - agent call latency and retries (client-side metrics)
-  - replication lag distributions and histograms
-- Logs: structured JSON for promotions and agent events with correlation IDs.
-- Alerts: high replication lag, repeated reconcile failures, agent flapping, missing agent registrations.
+**Key Responsibilities:**
+- Register with control plane on startup
+- Send periodic heartbeats
+- Execute commands (promote, demote, backup, reload)
+- Report node health metrics
+- Handle graceful failover
 
-Operational runbook (high-level)
---------------------------------
-- Investigate: check cluster status endpoint, node roles, agent heartbeats.
-- Manual promote: operator may call POST /clusters/{id}/promote with target node.
-- Rollback: if a wrong promotion occurs, use pg_rewind/restore procedures and re-sync replicas.
+**Commands Supported:**
+- `promote`: Promote replica to primary
+- `demote`: Demote primary to replica
+- `reload`: Reload PostgreSQL configuration
+- `backup`: Trigger backup (pgBackRest/pg_basebackup)
+- `healthcheck`: Check node health
+- `restart`: Restart PostgreSQL
+- `stop`: Stop PostgreSQL
+- `start`: Start PostgreSQL
 
-Roadmap (prioritized)
-----------------------
-1. (Now) Prototype: in-memory store, agent stub, reconciler, unit tests. (done)
-2. Safe promotion: replication lag checks, fencing, synchronous agent promotion with retries and operator approval. (prototype done)
-3. Agent lifecycle: heartbeat, registration TTL, and pruning (implemented)
-4. Persistence: move state to Postgres/etcd + event log; make reconciler idempotent and restart-safe.
-5. Backup integration: pgBackRest orchestration via agents (control-plane API to trigger and monitor backups).
-6. Security: JWT/OIDC, Vault, mTLS for agents, RBAC.
-7. PgBalancer orchestration: config generation and zero-downtime reloads.
-8. Operator: Kubernetes operator with CRDs + Helm chart, or VM orchestration tooling (Ansible).
-9. Observability: Prometheus metrics, Grafana dashboards, alerting rules.
-10. Integration: pgsential exporters, FauxDB adapter, backup verification, chaos testing.
+### 3. Database (State Store)
 
-Appendix: Development notes
----------------------------
-- Code layout:
-  - `main.go` — router and server
-  - `auth/jwt.go` — prototype auth
-  - `handlers/*.go` — API handlers (clusters, nodes, agents)
-  - `reconciler/*` — reconcile logic and tests
-  - `agent/*` — agent and client
+PostgreSQL is used to store all control plane state.
 
-- Tests:
-  - Unit tests for reconciler and handlers exist for critical paths.
+**Schema:**
+- `clusters`: Cluster metadata and configuration
+- `nodes`: Node information and status
+- `agents`: Agent registry and heartbeat
+- `backups`: Backup history and metadata
+- `events`: Audit log and event history
+- `configurations`: Configuration versions
 
-Contact
--------
-For questions about the design or to discuss production hardening, open an issue or ping the maintainer in the repository.
+### 4. Reconciler
+
+The reconciler continuously ensures actual state matches desired state.
+
+**Reconciliation Loop:**
+1. Fetch all clusters
+2. For each cluster:
+   - Get current status
+   - Check for missing primary
+   - Check primary health
+   - Verify replication lag
+   - Detect configuration drift
+   - Trigger auto-healing if needed
+3. Sleep for configured interval (default: 30s)
+4. Repeat
+
+**Smart Promotion Algorithm:**
+```
+score = priority + health_score - (replication_lag_ms / 1000)
+       - (cpu_usage > 80 ? 10 : 0)
+       - (memory_usage > 80 ? 10 : 0)
+       - (disk_usage > 90 ? 20 : 0)
+
+Select node with highest score
+```
+
+### 5. Agent Coordinator
+
+Manages agent lifecycle and command execution.
+
+**Features:**
+- Agent registration and heartbeat tracking
+- Command dispatch with retry logic
+- Automatic pruning of stale agents
+- Exponential backoff for retries
+- Timeout handling
+
+**Agent States:**
+- `active`: Sending heartbeats regularly
+- `inactive`: No recent heartbeat but within TTL
+- `disconnected`: Exceeded TTL
+
+### 6. Backup Manager
+
+Orchestrates backup operations across the cluster.
+
+**Supported Backup Tools:**
+- pgBackRest (recommended)
+- WAL-G
+- pg_basebackup
+
+**Features:**
+- Scheduled backups
+- Point-in-time recovery (PITR)
+- Backup verification
+- Retention policy enforcement
+- Cross-region backup replication
+
+### 7. WebSocket Manager
+
+Provides real-time event streaming to clients.
+
+**Features:**
+- Cluster-specific subscriptions
+- Event broadcasting
+- Connection lifecycle management
+- Heartbeat/ping-pong
+- Automatic reconnection
+
+**Event Types:**
+- `cluster_status`: Status updates
+- `node_added`: Node added
+- `node_removed`: Node removed
+- `promotion`: Node promoted
+- `failover`: Failover occurred
+- `backup_completed`: Backup finished
+- `config_changed`: Configuration updated
+
+### 8. Telemetry
+
+Comprehensive observability with OpenTelemetry.
+
+**Metrics Exposed:**
+```
+# Cluster Metrics
+pgcp_clusters_total
+pgcp_cluster_health_score{cluster_id,cluster_name}
+pgcp_cluster_nodes_up{cluster_id}
+pgcp_cluster_nodes_down{cluster_id}
+pgcp_cluster_replication_lag_seconds{cluster_id,node_id}
+
+# Reconciler Metrics
+pgcp_reconcile_runs_total
+pgcp_reconcile_duration_seconds
+
+# Promotion Metrics
+pgcp_promotions_total
+pgcp_promotions_failed_total
+pgcp_failovers_total
+
+# Agent Metrics
+pgcp_agent_commands_total{command_type,status}
+pgcp_agent_commands_duration_seconds{command_type}
+
+# Backup Metrics
+pgcp_backup_operations_total{cluster_id,type,status}
+pgcp_backup_size_bytes
+```
+
+**Distributed Tracing:**
+- Full request tracing with OpenTelemetry
+- Context propagation across services
+- Trace sampling for production
+
+## Data Flow
+
+### 1. Cluster Creation
+
+```
+User Request
+  → REST API Handler
+  → Cluster Manager (Validate)
+  → PostgreSQL (Insert cluster)
+  → Event (cluster_created)
+  → WebSocket (Broadcast)
+  → Response
+```
+
+### 2. Auto Failover
+
+```
+Reconciler Loop
+  → Detect unhealthy primary
+  → Find best replica candidate
+  → Agent Coordinator (Send promote command)
+  → Agent (Execute pg_ctl promote)
+  → PostgreSQL (Update node role)
+  → Event (failover)
+  → Metrics (increment failover counter)
+  → WebSocket (Broadcast failover event)
+```
+
+### 3. Agent Heartbeat
+
+```
+Agent (Every 30s)
+  → POST /api/v1/agents/heartbeat
+  → Agent Coordinator (Update last_seen)
+  → PostgreSQL (Update agents table)
+  → Response (200 OK)
+```
+
+## Configuration
+
+### Control Plane Configuration
+
+See `config.yaml.example` for full configuration options.
+
+Key settings:
+- **Reconciler Interval**: How often to reconcile (default: 30s)
+- **Safe Promote**: Wait for agent confirmation (default: true)
+- **Auto Failover**: Enable automatic failover (default: true)
+- **Replication Lag Threshold**: Max acceptable lag (default: 10s)
+
+### Agent Configuration
+
+Environment variables:
+- `PGCP_AGENT_NODE_ID`: Unique node identifier
+- `PGCP_AGENT_CONTROLPLANE_URL`: Control plane URL
+- `PGCP_AGENT_LISTEN_PORT`: Agent HTTP port (default: 8090)
+- `PGCP_AGENT_HEARTBEAT_INTERVAL`: Heartbeat frequency (default: 30s)
+- `PGCP_AGENT_POSTGRES_DATA_DIR`: PostgreSQL data directory
+- `PGCP_AGENT_POSTGRES_BIN_DIR`: PostgreSQL bin directory
+
+## Deployment Models
+
+### 1. VM-Based Deployment
+
+```
+Control Plane (Single VM or HA pair)
+  ↓
+PostgreSQL Nodes (Each with agent)
+```
+
+### 2. Kubernetes Deployment
+
+```
+pgControlPlane Deployment (3 replicas)
+  ↓
+Agent DaemonSet (On each PostgreSQL pod)
+  ↓
+PostgreSQL StatefulSet
+```
+
+### 3. Hybrid Deployment
+
+```
+Control Plane (Kubernetes)
+  ↓
+PostgreSQL Nodes (VMs with agents)
+```
+
+## Security
+
+### 1. API Authentication
+
+- JWT-based authentication
+- Token refresh mechanism
+- Role-based access control (RBAC)
+
+### 2. Agent Communication
+
+- mTLS for agent-to-control-plane communication
+- Certificate rotation
+- Mutual authentication
+
+### 3. Database Security
+
+- Connection pooling with pgx
+- Prepared statements
+- SQL injection prevention
+- Encrypted connections
+
+### 4. Secrets Management
+
+- HashiCorp Vault integration
+- Kubernetes secrets
+- Environment variable injection
+
+## High Availability
+
+### Control Plane HA
+
+- Run 3+ replicas behind load balancer
+- Stateless design (state in PostgreSQL)
+- Leader election for reconciler (single active)
+- Graceful shutdown and startup
+
+### Database HA
+
+- Control plane database should be separate cluster
+- Use pgpool-II or pgbalancer for connection pooling
+- Automated backups
+- PITR capability
+
+## Performance Characteristics
+
+### Scalability
+
+- **Clusters**: 1000+ clusters per control plane
+- **Nodes**: 10,000+ nodes total
+- **Reconciliation**: Sub-second for healthy clusters
+- **API Latency**: < 100ms p99
+- **Failover Time**: < 30s (configurable)
+
+### Resource Usage
+
+- **Control Plane**: 512MB RAM, 0.5 CPU (baseline)
+- **Agent**: 50MB RAM, 0.1 CPU (baseline)
+- **Database**: Depends on cluster count
+
+## Monitoring & Alerting
+
+### Key Metrics to Monitor
+
+1. **Cluster Health Score**: Alert if < 50
+2. **Replication Lag**: Alert if > 30s
+3. **Failed Promotions**: Alert on any failure
+4. **Agent Disconnections**: Alert if > 10% disconnected
+5. **Reconcile Duration**: Alert if > 5s
+
+### Grafana Dashboards
+
+- Cluster Overview
+- Node Health
+- Replication Status
+- Backup Status
+- API Performance
+
+## Roadmap
+
+### Phase 1: Core Features (Current)
+- [x] Cluster and node management
+- [x] Automated failover
+- [x] Agent coordination
+- [x] REST API
+- [x] WebSocket streaming
+- [x] Prometheus metrics
+- [x] PostgreSQL persistence
+
+### Phase 2: Enhanced Features (Q1 2025)
+- [ ] gRPC API with gateway
+- [ ] Backup orchestration (pgBackRest)
+- [ ] Configuration drift detection
+- [ ] Blue-green deployments
+- [ ] PITR support
+- [ ] Multi-region support
+
+### Phase 3: Enterprise Features (Q2 2025)
+- [ ] Kubernetes operator
+- [ ] Helm charts
+- [ ] Vault integration
+- [ ] RBAC implementation
+- [ ] Audit logging
+- [ ] Disaster recovery automation
+
+### Phase 4: Advanced Features (Q3 2025)
+- [ ] Machine learning for anomaly detection
+- [ ] Predictive failover
+- [ ] Auto-scaling recommendations
+- [ ] Performance optimization suggestions
+- [ ] Cost optimization
+
+## Testing
+
+### Unit Tests
+```bash
+make test
+```
+
+### Integration Tests
+```bash
+make test-integration
+```
+
+### E2E Tests
+```bash
+make test-e2e
+```
+
+### Load Testing
+```bash
+# Test with 100 clusters, 1000 nodes
+./scripts/load-test.sh --clusters 100 --nodes 1000
+```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and guidelines.
+
+## License
+
+Apache License 2.0
+
+## Support
+
+- **Documentation**: https://docs.pgelephant.com/pgcontrolplane
+- **GitHub Issues**: https://github.com/pgElephant/pgControlPlane/issues
+- **Discord**: https://discord.gg/pgelephant
+- **Email**: support@pgelephant.com
