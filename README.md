@@ -2,7 +2,7 @@
 
 **Modern PostgreSQL Control Plane for Enterprise Cluster Management**
 
-pgControlPlane is a comprehensive, production-ready control plane for managing PostgreSQL clusters with high availability, automated failover, backup orchestration, and advanced observability.
+pgControlPlane is a comprehensive, production-ready control plane for managing PostgreSQL clusters with high availability, automated failover, backup orchestration, and advanced observability. It seamlessly integrates all pgElephant components (pgbalancer, pgBackRest, pgraft, FauxDB, pgSentinel) into a unified cluster management platform.
 
 ## 🚀 Features
 
@@ -39,11 +39,28 @@ pgControlPlane is a comprehensive, production-ready control plane for managing P
 
 ## 📋 Quick Start
 
+**⚡ Deploy a complete cluster in one command:**
+
+```bash
+cd pgControlPlane
+./scripts/deploy-full-cluster.sh --name mycluster --nodes 3
+```
+
+This single command deploys:
+- ✅ 3-node PostgreSQL cluster with automated failover
+- ✅ pgbalancer for connection pooling and load balancing
+- ✅ pgBackRest for automated backups
+- ✅ pgSentinel for real-time monitoring
+- ✅ FauxDB for testing and validation
+- ✅ Control plane agents on all nodes
+
+See [QUICKSTART.md](QUICKSTART.md) for detailed instructions.
+
 ### Prerequisites
 - Go 1.22+
-- PostgreSQL 14+
-- Docker (optional, for development)
-- Kubernetes 1.27+ (optional, for K8s deployment)
+- PostgreSQL 14+ (optional, managed by control plane)
+- Docker & Docker Compose (for local deployment)
+- Kubernetes 1.27+ (optional, for production K8s deployment)
 
 ### Installation
 
@@ -65,15 +82,26 @@ make build
 sudo make install
 ```
 
-#### Docker
+#### Docker (Complete Stack with All Components)
 ```bash
-docker run -d \
-  --name pgcontrolplane \
-  -p 8080:8080 \
-  -p 9090:9090 \
-  -e DATABASE_URL=postgres://user:pass@host:5432/pgcp \
-  pgelephant/pgcontrolplane:latest
+# Deploy the complete pgElephant stack
+cd pgControlPlane
+docker-compose -f deployments/complete-stack.yaml up -d
+
+# Verify all services are running
+docker-compose -f deployments/complete-stack.yaml ps
+
+# Access the cluster
+psql postgresql://postgres:postgres@localhost:5435/production
 ```
+
+**Services included:**
+- pgControlPlane API: http://localhost:8080
+- pgbalancer: localhost:5435
+- pgSentinel Dashboard: http://localhost:3000
+- Grafana: http://localhost:3001 (admin/admin)
+- Prometheus: http://localhost:9091
+- 3 PostgreSQL nodes with streaming replication
 
 #### Kubernetes
 ```bash
@@ -106,67 +134,235 @@ make run
 docker-compose up -d
 ```
 
-### First Cluster
+### Deploy Your First Cluster
 
+**Option 1: Automated Deployment (Recommended)**
 ```bash
-# Create a cluster
-curl -X POST http://localhost:8080/api/v1/clusters \
+# Deploy complete cluster with all components
+./scripts/deploy-full-cluster.sh \
+  --name production \
+  --nodes 3 \
+  --version 16.1 \
+  --replication async
+
+# Output includes connection info and all service URLs
+```
+
+**Option 2: API-based Deployment**
+```bash
+# Provision via orchestrator API
+curl -X POST http://localhost:8080/api/v1/orchestrator/provision \
   -H "Content-Type: application/json" \
   -d '{
     "name": "production",
-    "region": "us-east-1",
     "postgres_version": "16.1",
-    "replication_mode": "async"
-  }'
-
-# Add nodes
-curl -X POST http://localhost:8080/api/v1/clusters/production/nodes \
-  -H "Content-Type: application/json" \
-  -d '{
-    "host": "192.168.1.10",
-    "port": 5432,
-    "role": "primary"
+    "node_count": 3,
+    "region": "us-east-1",
+    "enable_pgbalancer": true,
+    "enable_pgbackrest": true,
+    "enable_pgraft": false,
+    "enable_fauxdb": true,
+    "enable_pgsentinel": true,
+    "replication_mode": "async",
+    "backup_schedule": "0 2 * * *",
+    "instance_type": "m5.large",
+    "storage_gb": 100,
+    "extensions": ["pg_stat_statements", "pg_stat_insights"]
   }'
 
 # Check cluster status
 curl http://localhost:8080/api/v1/clusters/production/status
 ```
 
+**Option 3: Kubernetes CRD**
+```yaml
+apiVersion: controlplane.pgelephant.com/v1
+kind: PgCluster
+metadata:
+  name: production
+spec:
+  name: production
+  postgresVersion: "16.1"
+  nodeCount: 3
+  enablePgBalancer: true
+  enablePgBackRest: true
+  enablePgSentinel: true
+```
+
+## 🔗 Integrated pgElephant Components
+
+pgControlPlane seamlessly orchestrates all pgElephant components:
+
+### pgbalancer - Connection Pooling & Load Balancing
+- **Purpose**: Intelligent connection pooling and load distribution
+- **Features**: Round-robin/least-connected balancing, REST API control, MQTT clustering
+- **Integration**: Auto-configured with backend nodes, health checks, automatic failover
+- **Access**: Clients connect through pgbalancer for optimal performance
+
+### pgBackRest - Enterprise Backup Solution
+- **Purpose**: Automated backup and point-in-time recovery
+- **Features**: Full/incremental/differential backups, encryption, compression
+- **Integration**: Scheduled backups, retention policies, restore automation
+- **Storage**: S3, Azure Blob, GCS, or local filesystem
+
+### pgraft - Raft Consensus (Optional)
+- **Purpose**: Strong consistency with distributed consensus
+- **Features**: Leader election, log replication, etcd-compatible API
+- **Integration**: Alternative to streaming replication for CP guarantees
+- **Use Case**: Financial systems, inventory management, critical data
+
+### pgSentinel - Real-Time Monitoring
+- **Purpose**: Comprehensive cluster monitoring and alerting
+- **Features**: Query analytics, replication monitoring, performance insights
+- **Integration**: Auto-discovers all nodes, tracks metrics, generates alerts
+- **Dashboard**: Beautiful web UI with real-time updates
+
+### FauxDB - Testing Framework
+- **Purpose**: Automated testing and chaos engineering
+- **Features**: Load testing, failover simulation, replication lag tests
+- **Integration**: Validates cluster health, tests disaster recovery
+- **Scenarios**: Pre-production validation, continuous testing
+
+### pg_stat_insights - Query Analytics Extension
+- **Purpose**: Deep query performance analysis
+- **Features**: Query tracking, execution plans, performance trends
+- **Integration**: Installed on all nodes, data aggregated by pgSentinel
+- **Benefits**: Identify slow queries, optimize performance
+
 ## 📚 Architecture
 
-### Components
+### Component Interaction
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                     pgControlPlane                          │
-│                                                             │
-│  ┌─────────────┐  ┌──────────────┐  ┌─────────────────┐  │
-│  │   REST API  │  │   gRPC API   │  │  WebSocket API  │  │
-│  └──────┬──────┘  └──────┬───────┘  └────────┬────────┘  │
-│         │                │                    │            │
-│  ┌──────▼────────────────▼────────────────────▼─────────┐ │
-│  │            Control Plane Services                     │ │
-│  │  • Cluster Manager   • Reconciler                    │ │
-│  │  • Agent Coordinator • Backup Manager                │ │
-│  │  • Config Manager    • Metrics Collector             │ │
-│  └───────────────────────┬──────────────────────────────┘ │
-│                          │                                 │
-│  ┌───────────────────────▼──────────────────────────────┐ │
-│  │         PostgreSQL State Store + Event Log           │ │
-│  └──────────────────────────────────────────────────────┘ │
-└─────────────────────────┬───────────────────────────────────┘
-                          │
-          ┌───────────────┼───────────────┐
-          │               │               │
-    ┌─────▼────┐    ┌─────▼────┐    ┌─────▼────┐
-    │  Agent 1 │    │  Agent 2 │    │  Agent 3 │
-    │ (Primary)│    │ (Replica)│    │ (Replica)│
-    └─────┬────┘    └─────┬────┘    └─────┬────┘
-          │               │               │
-    ┌─────▼────┐    ┌─────▼────┐    ┌─────▼────┐
-    │PostgreSQL│    │PostgreSQL│    │PostgreSQL│
-    │   Node   │◄───┤   Node   │◄───┤   Node   │
-    └──────────┘    └──────────┘    └──────────┘
+┌─────────────┐
+│   Clients   │
+└──────┬──────┘
+       │
+┌──────▼─────────┐      ┌──────────────┐
+│  pgbalancer    │◄─────┤ pgControlPlane│
+│ (Port 5433)    │      │  (Port 8080)  │
+└───┬───┬───┬────┘      └───────┬───────┘
+    │   │   │                   │
+┌───▼───▼───▼────┐    ┌─────────▼─────────┐
+│ PostgreSQL     │◄───┤   Agents          │
+│ Nodes (1-N)    │    │   (on each node)  │
+│ + pg_stat_     │    └───────────────────┘
+│   insights     │
+└────────────────┘              │
+        │                       │
+┌───────▼──────────┐   ┌────────▼─────────┐
+│  pgBackRest      │   │   pgSentinel     │
+│  (Backups)       │   │   (Monitoring)   │
+└──────────────────┘   └──────────────────┘
+                               │
+                       ┌───────▼────────┐
+                       │    FauxDB      │
+                       │   (Testing)    │
+                       └────────────────┘
+```
+
+### System Architecture
+
+```
+                          ┌─────────────────┐
+                          │    Clients      │
+                          │  Applications   │
+                          └────────┬────────┘
+                                   │
+                    ┌──────────────┼──────────────┐
+                    │              │              │
+          ┌─────────▼────────┐     │     ┌────────▼─────────┐
+          │   pgbalancer     │     │     │  pgControlPlane  │
+          │ Connection Pool  │     │     │   Control API    │
+          │ Load Balancer    │     │     │  (Port 8080)     │
+          │  (Port 5433)     │◄────┼─────┤                  │
+          └─────────┬────────┘     │     └────────┬─────────┘
+                    │              │              │
+       ┌────────────┼──────────────┘              │
+       │            │                             │
+       │  ┌─────────▼───────────────────────┐    │
+       │  │    PostgreSQL Cluster Nodes     │    │
+       │  │  ┌─────────────────────────┐    │    │
+       │  │  │  Node 1 (Primary)       │◄───┼────┤
+       │  │  │  + Agent                │    │    │
+       │  │  │  + pg_stat_insights     │    │    │
+       │  │  └───────────┬─────────────┘    │    │
+       │  │              │ Replication      │    │
+       │  │  ┌───────────▼─────────────┐    │    │
+       │  │  │  Node 2 (Replica)       │◄───┼────┤
+       │  │  │  + Agent                │    │    │
+       │  │  │  + pg_stat_insights     │    │    │
+       │  │  └───────────┬─────────────┘    │    │
+       │  │              │ Replication      │    │
+       │  │  ┌───────────▼─────────────┐    │    │
+       │  │  │  Node 3 (Replica)       │◄───┼────┤
+       │  │  │  + Agent                │    │    │
+       │  │  │  + pg_stat_insights     │    │    │
+       │  │  └─────────────────────────┘    │    │
+       │  └────────┬────────────────────────┘    │
+       │           │                             │
+       │  ┌────────▼──────────┐     ┌───────────▼──────────┐
+       │  │   pgBackRest      │     │   pgSentinel         │
+       │  │  Backup System    │     │  Monitoring Hub      │
+       │  │  - Full/Incr      │     │  - Dashboard         │
+       │  │  - PITR           │     │  - Alerts            │
+       │  │  - S3 Storage     │     │  - Analytics         │
+       │  └───────────────────┘     └──────────┬───────────┘
+       │                                       │
+       │                            ┌──────────▼──────────┐
+       │                            │     FauxDB          │
+       │                            │  Testing Framework  │
+       └────────────────────────────┤  - Load Tests       │
+                                    │  - Failover Tests   │
+                                    │  - Chaos Testing    │
+                                    └─────────────────────┘
+
+Legend:
+━━━  Data Flow          ◄───  Management/Control
+│    Replication        ┌─┐   Component/Service
+```
+
+### Control Plane Internal Architecture
+
+```
+┌───────────────────────── pgControlPlane ──────────────────────────┐
+│                                                                    │
+│  ┌───────────────────── API Layer ───────────────────────┐        │
+│  │                                                        │        │
+│  │  ┌──────────┐    ┌──────────┐    ┌──────────────┐   │        │
+│  │  │   REST   │    │   gRPC   │    │  WebSocket   │   │        │
+│  │  │ (8080)   │    │  (9090)  │    │   (8081)     │   │        │
+│  │  └────┬─────┘    └────┬─────┘    └──────┬───────┘   │        │
+│  └───────┼───────────────┼─────────────────┼───────────┘        │
+│          │               │                 │                      │
+│  ┌───────▼───────────────▼─────────────────▼───────────┐         │
+│  │                 Service Layer                        │         │
+│  │                                                      │         │
+│  │  ┌──────────────┐  ┌──────────────┐  ┌───────────┐ │         │
+│  │  │   Cluster    │  │  Reconciler  │  │   Agent   │ │         │
+│  │  │   Manager    │  │     Loop     │  │Coordinator│ │         │
+│  │  └──────────────┘  └──────────────┘  └───────────┘ │         │
+│  │                                                      │         │
+│  │  ┌──────────────┐  ┌──────────────┐  ┌───────────┐ │         │
+│  │  │    Backup    │  │ Orchestrator │  │ WebSocket │ │         │
+│  │  │   Manager    │  │   (Deploy)   │  │  Manager  │ │         │
+│  │  └──────────────┘  └──────────────┘  └───────────┘ │         │
+│  └────────────────────────┬──────────────────────────┘         │
+│                           │                                      │
+│  ┌────────────────────────▼─────────────────────────────────┐   │
+│  │      PostgreSQL State Store (Control Plane DB)           │   │
+│  │                                                           │   │
+│  │   Tables:  clusters | nodes | agents | backups           │   │
+│  │            events | configurations                        │   │
+│  └───────────────────────────────────────────────────────────┘   │
+│                                                                   │
+│  ┌─────────────────── Observability Stack ─────────────────┐    │
+│  │                                                           │    │
+│  │  • OpenTelemetry   • Prometheus   • Metrics (Port 2112)  │    │
+│  │  • Traces          • Logs         • Grafana Dashboards   │    │
+│  └───────────────────────────────────────────────────────────┘    │
+│                                                                   │
+└───────────────────────────────────────────────────────────────────┘
 ```
 
 ### Data Flow
@@ -590,16 +786,72 @@ spec:
           periodSeconds: 5
 ```
 
-## 📖 Examples
+## 📖 Examples & Use Cases
 
-See the `examples/` directory for complete examples:
+### Example 1: Development Cluster
+```bash
+# Minimal single-node cluster for development
+export ENABLE_PGSENTINEL=false
+export ENABLE_FAUXDB=false
+export INSTANCE_TYPE=t3.small
 
+./scripts/deploy-full-cluster.sh --name dev --nodes 1
+```
+
+### Example 2: High Availability Production Cluster
+```bash
+# 5-node cluster with synchronous replication
+./scripts/deploy-full-cluster.sh \
+  --name production \
+  --nodes 5 \
+  --version 16.1 \
+  --replication sync \
+  --region us-east-1
+```
+
+### Example 3: Raft Consensus Cluster
+```bash
+# Strong consistency with pgraft
+./scripts/deploy-full-cluster.sh \
+  --name financial \
+  --nodes 5 \
+  --with-raft
+```
+
+### Example 4: Multi-Region Setup
+```bash
+# Primary region
+./scripts/deploy-full-cluster.sh \
+  --name primary \
+  --nodes 3 \
+  --region us-east-1
+
+# Standby region  
+./scripts/deploy-full-cluster.sh \
+  --name standby \
+  --nodes 3 \
+  --region us-west-2
+```
+
+### Example 5: Complete Testing Environment
+```bash
+# Full stack with all testing tools
+export ENABLE_FAUXDB=true
+export ENABLE_PGSENTINEL=true
+
+./scripts/deploy-full-cluster.sh \
+  --name testing \
+  --nodes 3
+
+# Run automated tests
+curl -X POST http://localhost:5000/api/tests/run
+```
+
+See the `examples/` directory for more:
 - `basic-cluster/` - Simple 3-node cluster setup
-- `ha-cluster/` - High-availability configuration with sync replication
-- `multi-region/` - Multi-region deployment with cascading replication
+- `ha-cluster/` - High-availability configuration
 - `kubernetes/` - Complete Kubernetes deployment
-- `blue-green/` - Blue-green deployment example
-- `backup-restore/` - Backup and PITR examples
+- Full documentation at [QUICKSTART.md](QUICKSTART.md)
 
 ## 🧪 Testing
 

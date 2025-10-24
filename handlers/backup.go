@@ -49,11 +49,11 @@ func BackupRequest(w http.ResponseWriter, r *http.Request) {
 			_ = store.SaveJob(store.Job{ID: cpJobID, NodeID: node, Status: "failed"})
 			return
 		}
-	// persist mapping agentJobID -> cpJobID so AgentJobUpdate can translate updates
-	agentToCpMu.Lock()
-	agentToCp[agentJobID] = cpJobID
-	agentToCpMu.Unlock()
-	_ = store.SaveJob(store.Job{ID: cpJobID, NodeID: node, Status: "running"})
+		// persist mapping agentJobID -> cpJobID so AgentJobUpdate can translate updates
+		agentToCpMu.Lock()
+		agentToCp[agentJobID] = cpJobID
+		agentToCpMu.Unlock()
+		_ = store.SaveJob(store.Job{ID: cpJobID, NodeID: node, Status: "running"})
 	}(jobID, req.NodeID, addr, req.Repo)
 
 	json.NewEncoder(w).Encode(map[string]string{"job_id": jobID})
